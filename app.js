@@ -42,6 +42,7 @@
     currentEntry: null,
     editorDate: "",
     editorDirty: false,
+    pendingDraftForRestore: null,
     currentMonthStatus: new Map(),
     draftTimer: 0,
     importPreview: null
@@ -204,7 +205,7 @@
     state.draftTimer = 0;
 
     if (!showMessage && !state.editorDirty) {
-      updateDraftNotice(date);
+      renderDraftNotice();
       return Boolean(readDraft(date));
     }
 
@@ -219,9 +220,10 @@
     if (!hasMeaningfulDraftContent(draft)) {
       if (state.editorDirty) {
         localStorage.removeItem(draftKey(date));
+        clearPendingDraftForRestore(date);
       }
       state.editorDirty = false;
-      updateDraftNotice(date);
+      renderDraftNotice();
       if (showMessage) {
         setMessage(els.editorMessage, "沒有內容可儲存為草稿。");
       }
@@ -230,7 +232,8 @@
 
     localStorage.setItem(draftKey(date), JSON.stringify(draft));
     state.editorDirty = false;
-    updateDraftNotice(date);
+    clearPendingDraftForRestore(date);
+    renderDraftNotice();
     if (showMessage) {
       setMessage(els.editorMessage, "草稿已儲存。", "success");
     }
@@ -270,6 +273,24 @@
     return hasTitle || hasContent || hasNonDefaultMood || draft.isImportant === true;
   }
 
+  function draftContentSignature(draft) {
+    return JSON.stringify({
+      title: draft && typeof draft.title === "string" ? draft.title : "",
+      content: draft && typeof draft.content === "string" ? draft.content : "",
+      mood: normalizeMood(draft && draft.mood),
+      isImportant: Boolean(draft && draft.isImportant)
+    });
+  }
+
+  function currentEditorSignature() {
+    return draftContentSignature({
+      title: els.entryTitle.value,
+      content: els.entryContent.value,
+      mood: getSelectedMood(),
+      isImportant: els.entryImportant.checked
+    });
+  }
+
   function moodLabel(value) {
     return MOOD_LABELS[normalizeMood(value)];
   }
@@ -288,16 +309,51 @@
 
   function clearDraft(date) {
     localStorage.removeItem(draftKey(date));
+    clearPendingDraftForRestore(date);
     if (els.entryDate && els.entryDate.value === date) {
-      updateDraftNotice(date);
+      renderDraftNotice();
     }
   }
 
-  function updateDraftNotice(date = els.entryDate.value) {
-    const hasDraft = Boolean(date && readDraft(date));
-    els.draftNotice.hidden = !hasDraft;
-    els.restoreDraftButton.disabled = !hasDraft;
-    els.deleteDraftButton.disabled = !hasDraft;
+  function clearPendingDraftForRestore(date) {
+    if (!date || (state.pendingDraftForRestore && state.pendingDraftForRestore.date === date)) {
+      state.pendingDraftForRestore = null;
+    }
+  }
+
+  function setPendingDraftForRestore(date, draft) {
+    const signature = draft ? draftContentSignature(draft) : "";
+    const shouldRestore = Boolean(
+      draft &&
+      date === state.editorDate &&
+      signature !== currentEditorSignature()
+    );
+
+    state.pendingDraftForRestore = shouldRestore ? { date, signature } : null;
+    renderDraftNotice();
+    return shouldRestore;
+  }
+
+  function renderDraftNotice() {
+    const pending = state.pendingDraftForRestore;
+    let hasPendingDraft = false;
+
+    if (pending && pending.date === state.editorDate) {
+      const draft = readDraft(pending.date);
+      const signature = draft ? draftContentSignature(draft) : "";
+      hasPendingDraft = Boolean(
+        draft &&
+        signature === pending.signature &&
+        signature !== currentEditorSignature()
+      );
+      if (!hasPendingDraft) {
+        state.pendingDraftForRestore = null;
+      }
+    }
+
+    els.draftNotice.hidden = !hasPendingDraft;
+    els.restoreDraftButton.disabled = !hasPendingDraft;
+    els.deleteDraftButton.disabled = !hasPendingDraft;
   }
 
   async function loadDate(date) {
@@ -307,10 +363,12 @@
 
     state.editorDate = date;
     state.editorDirty = false;
+    state.pendingDraftForRestore = null;
     els.entryDate.value = date;
     els.calendarMonth.value = date.slice(0, 7);
     state.currentFile = null;
     state.currentEntry = null;
+    renderDraftNotice();
     setMessage(els.editorMessage, "讀取中...");
 
     if (!state.accessToken) {
@@ -384,8 +442,8 @@
 
   function showDraftPromptIfNeeded(date) {
     const draft = readDraft(date);
-    updateDraftNotice(date);
-    if (!draft) {
+    const hasPendingDraft = setPendingDraftForRestore(date, draft);
+    if (!hasPendingDraft) {
       return false;
     }
 
@@ -397,13 +455,15 @@
     const date = els.entryDate.value;
     const draft = readDraft(date);
     if (!draft) {
-      updateDraftNotice(date);
+      clearPendingDraftForRestore(date);
+      renderDraftNotice();
       setMessage(els.editorMessage, "這天沒有本機草稿。");
       return;
     }
 
     applyDraft(draft);
-    updateDraftNotice(date);
+    clearPendingDraftForRestore(date);
+    renderDraftNotice();
     setMessage(els.editorMessage, "已恢復本機草稿。", "success");
   }
 
@@ -425,7 +485,8 @@
     state.draftTimer = 0;
 
     if (!readDraft(date)) {
-      updateDraftNotice(date);
+      clearPendingDraftForRestore(date);
+      renderDraftNotice();
       setMessage(els.editorMessage, "這天沒有本機草稿。");
       return;
     }

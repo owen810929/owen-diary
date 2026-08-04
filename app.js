@@ -40,6 +40,8 @@
     drive: null,
     currentFile: null,
     currentEntry: null,
+    editorDate: "",
+    editorDirty: false,
     currentMonthStatus: new Map(),
     draftTimer: 0,
     importPreview: null
@@ -86,17 +88,17 @@
       button.addEventListener("click", () => showView(button.dataset.view));
     });
 
-    els.todayButton.addEventListener("click", () => loadDate(todayIso()));
+    els.todayButton.addEventListener("click", () => changeEntryDate(todayIso()));
     els.prevDateButton.addEventListener("click", () => shiftEntryDate(-1));
     els.nextDateButton.addEventListener("click", () => shiftEntryDate(1));
-    els.loadDateButton.addEventListener("click", () => loadDate(els.entryDate.value));
-    els.entryDate.addEventListener("change", () => loadDate(els.entryDate.value));
-    els.entryTitle.addEventListener("input", scheduleDraftSave);
-    els.entryContent.addEventListener("input", scheduleDraftSave);
+    els.loadDateButton.addEventListener("click", () => changeEntryDate(els.entryDate.value));
+    els.entryDate.addEventListener("change", () => changeEntryDate(els.entryDate.value));
+    els.entryTitle.addEventListener("input", markEditorDirty);
+    els.entryContent.addEventListener("input", markEditorDirty);
     document.querySelectorAll("input[name='entryMood']").forEach((input) => {
-      input.addEventListener("change", scheduleDraftSave);
+      input.addEventListener("change", markEditorDirty);
     });
-    els.entryImportant.addEventListener("change", scheduleDraftSave);
+    els.entryImportant.addEventListener("change", markEditorDirty);
     els.restoreDraftButton.addEventListener("click", restoreCurrentDraft);
     els.deleteDraftButton.addEventListener("click", deleteCurrentDraft);
     els.saveDraftButton.addEventListener("click", () => saveDraft(true));
@@ -114,6 +116,7 @@
     els.previewImportButton.addEventListener("click", previewImport);
     els.writeImportButton.addEventListener("click", writeImport);
     els.exportButton.addEventListener("click", exportDiaryRange);
+    window.addEventListener("pagehide", () => saveDraft(false));
   }
 
   function setInitialDates() {
@@ -140,6 +143,11 @@
   }
 
   function showView(viewId) {
+    const editorView = document.getElementById("editorView");
+    if (editorView && editorView.classList.contains("active") && viewId !== "editorView") {
+      saveDraft(false);
+    }
+
     document.querySelectorAll(".view").forEach((view) => view.classList.toggle("active", view.id === viewId));
     document.querySelectorAll(".tab-button").forEach((button) => {
       button.classList.toggle("active", button.dataset.view === viewId);
@@ -181,14 +189,24 @@
     state.draftTimer = window.setTimeout(() => saveDraft(false), 7000);
   }
 
+  function markEditorDirty() {
+    state.editorDirty = true;
+    scheduleDraftSave();
+  }
+
   function saveDraft(showMessage) {
-    const date = els.entryDate.value;
+    const date = state.editorDate || els.entryDate.value;
     if (!date) {
-      return;
+      return false;
     }
 
     window.clearTimeout(state.draftTimer);
     state.draftTimer = 0;
+
+    if (!showMessage && !state.editorDirty) {
+      updateDraftNotice(date);
+      return Boolean(readDraft(date));
+    }
 
     const draft = {
       title: els.entryTitle.value,
@@ -197,17 +215,41 @@
       isImportant: els.entryImportant.checked,
       savedAt: nowIsoWithOffset()
     };
+
+    if (!hasMeaningfulDraftContent(draft)) {
+      if (state.editorDirty) {
+        localStorage.removeItem(draftKey(date));
+      }
+      state.editorDirty = false;
+      updateDraftNotice(date);
+      if (showMessage) {
+        setMessage(els.editorMessage, "沒有內容可儲存為草稿。");
+      }
+      return false;
+    }
+
     localStorage.setItem(draftKey(date), JSON.stringify(draft));
+    state.editorDirty = false;
     updateDraftNotice(date);
     if (showMessage) {
       setMessage(els.editorMessage, "草稿已儲存。", "success");
     }
+    return true;
   }
 
   function readDraft(date) {
     try {
       const raw = localStorage.getItem(draftKey(date));
-      return raw ? JSON.parse(raw) : null;
+      if (!raw) {
+        return null;
+      }
+
+      const draft = JSON.parse(raw);
+      if (!hasMeaningfulDraftContent(draft)) {
+        localStorage.removeItem(draftKey(date));
+        return null;
+      }
+      return draft;
     } catch {
       return null;
     }
@@ -215,6 +257,17 @@
 
   function normalizeMood(value) {
     return Object.prototype.hasOwnProperty.call(MOOD_LABELS, value) ? value : DEFAULT_MOOD;
+  }
+
+  function hasMeaningfulDraftContent(draft) {
+    if (!draft || typeof draft !== "object") {
+      return false;
+    }
+
+    const hasTitle = typeof draft.title === "string" && draft.title.trim() !== "";
+    const hasContent = typeof draft.content === "string" && draft.content.trim() !== "";
+    const hasNonDefaultMood = normalizeMood(draft.mood) !== DEFAULT_MOOD;
+    return hasTitle || hasContent || hasNonDefaultMood || draft.isImportant === true;
   }
 
   function moodLabel(value) {
@@ -252,6 +305,8 @@
       return;
     }
 
+    state.editorDate = date;
+    state.editorDirty = false;
     els.entryDate.value = date;
     els.calendarMonth.value = date.slice(0, 7);
     state.currentFile = null;
@@ -286,14 +341,20 @@
   }
 
   function shiftEntryDate(delta) {
-    const currentDate = isValidDateInput(els.entryDate.value) ? els.entryDate.value : todayIso();
-    if (isValidDateInput(els.entryDate.value)) {
-      saveDraft(false);
-    }
+    const currentDate = isValidDateInput(state.editorDate) ? state.editorDate : todayIso();
 
     const next = parseLocalDate(currentDate);
     next.setDate(next.getDate() + delta);
-    loadDate(formatLocalDate(next));
+    changeEntryDate(formatLocalDate(next));
+  }
+
+  function changeEntryDate(date) {
+    if (!date) {
+      return;
+    }
+
+    saveDraft(false);
+    loadDate(date);
   }
 
   function newEntry(date) {
@@ -318,6 +379,7 @@
     els.entryMeta.textContent = file
       ? `Drive 檔案：${file.name}，最後更新：${entry.updatedAt || "未知"}`
       : "尚未建立 Drive JSON。";
+    state.editorDirty = false;
   }
 
   function showDraftPromptIfNeeded(date) {
@@ -350,6 +412,7 @@
     els.entryContent.value = draft.content || "";
     setSelectedMood(draft.mood);
     els.entryImportant.checked = Boolean(draft.isImportant);
+    state.editorDirty = false;
   }
 
   function deleteCurrentDraft() {
@@ -379,8 +442,12 @@
     }
 
     if (!state.accessToken) {
-      saveDraft(false);
-      setMessage(els.editorMessage, "尚未連線 Google，已保留本機草稿。", "error");
+      const draftSaved = saveDraft(false);
+      setMessage(
+        els.editorMessage,
+        draftSaved ? "尚未連線 Google，已保留本機草稿。" : "尚未連線 Google，且目前沒有內容可儲存為草稿。",
+        "error"
+      );
       return;
     }
 
@@ -400,8 +467,9 @@
         loadCalendarMonth(els.calendarMonth.value);
       }
     } catch (error) {
-      saveDraft(false);
-      setMessage(els.editorMessage, `${friendlyError(error)} 草稿已保留。`, "error");
+      const draftSaved = saveDraft(false);
+      const draftMessage = draftSaved ? "草稿已保留。" : "目前沒有內容可儲存為草稿。";
+      setMessage(els.editorMessage, `${friendlyError(error)} ${draftMessage}`, "error");
     } finally {
       els.saveEntryButton.disabled = false;
     }
